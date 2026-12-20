@@ -8,9 +8,9 @@ spring:
     password: ""
     hikari:
       pool-name: ConcurrencyLabHikariPool
-      # Enough connections so 30+ concurrent transactions can run side by side.
-      maximum-pool-size: 32
-      minimum-idle: 32
+      # Enough connections so 40+ concurrent transactions and async listeners can run side by side.
+      maximum-pool-size: 64
+      minimum-idle: 16
       connection-timeout: 30000
   jpa:
     open-in-view: false

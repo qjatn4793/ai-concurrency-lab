@@ -12,6 +12,9 @@ plugins {
 group = "com.lab"
 version = "0.1.0"
 
+// Align the coroutines version managed by the Spring Boot BOM with the Kotlin 2.2 toolchain.
+extra["kotlin-coroutines.version"] = "1.10.2"
+
 java {
     sourceCompatibility = JavaVersion.VERSION_17
     targetCompatibility = JavaVersion.VERSION_17
@@ -24,6 +27,7 @@ repositories {
 dependencies {
     implementation("org.springframework.boot:spring-boot-starter-data-jpa")
     implementation("org.jetbrains.kotlin:kotlin-reflect")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
 
     runtimeOnly("com.h2database:h2")
 
