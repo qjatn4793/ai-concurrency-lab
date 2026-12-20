@@ -1,0 +1,29 @@
+spring:
+  application:
+    name: ai-concurrency-lab
+  datasource:
+    url: jdbc:h2:mem:concurrency-lab;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+    hikari:
+      pool-name: ConcurrencyLabHikariPool
+      # Enough connections so 30+ concurrent transactions can run side by side.
+      maximum-pool-size: 32
+      minimum-idle: 32
+      connection-timeout: 30000
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: create-drop
+    properties:
+      hibernate:
+        format_sql: false
+  h2:
+    console:
+      enabled: false
+
+logging:
+  level:
+    root: WARN
+    com.lab.concurrency: INFO
