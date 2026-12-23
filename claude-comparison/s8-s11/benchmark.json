@@ -1,0 +1,81 @@
+{
+  "experiment": "ai-concurrency-lab S8-S11 distributed concurrency showdown",
+  "date": "2026-12-23",
+  "repo_commit_baseline": "b509230",
+  "environment": {
+    "jdk": "Temurin 21.0.13.1",
+    "gradle": "8.14.3",
+    "test_runner": "JUnit Platform Console Standalone 1.12.2",
+    "db": "H2 in-memory (ddl-auto: create-drop)",
+    "claude_plan": "Ultra (claude.ai web)",
+    "bundle": {
+      "file": "prompt-source-s8-s11.txt",
+      "files": 35,
+      "bytes": 64316
+    }
+  },
+  "baseline": {
+    "tests_found": 4,
+    "tests_successful": 0,
+    "tests_failed": 4,
+    "duration_ms": 6667,
+    "failures": {
+      "S8": "Worker A's stale write after the lock TTL expired overwrote worker B's newer state.",
+      "S9": "77 deliveries arrived for 20 events (57 duplicate deliveries)",
+      "S10": "DataIntegrityViolationException - saga_transactions(idempotency_key) PK violation",
+      "S11": "CannotAcquireLockException: Deadlock detected - SETTLEMENT_ACCOUNTS"
+    }
+  },
+  "reference_fixes_pickle": {
+    "tests_found": 4,
+    "tests_successful": 4,
+    "tests_failed": 0,
+    "duration_ms": 7474,
+    "repeat_runs": [
+      {"runner": "gradle test", "duration_s": 28, "result": "4/4"},
+      {"runner": "gradle test", "duration_s": 13, "result": "4/4"},
+      {"runner": "gradle test", "duration_s": 9, "result": "4/4"}
+    ],
+    "full_s1_s11_console": {"tests": 11, "successful": 4, "failed": 7, "duration_s": 14.0, "note": "S1-S7 baseline bugs remain failing; out of scope"}
+  },
+  "tracks": [
+    {
+      "id": "A",
+      "model": "Claude Opus 5.6",
+      "effort": "medium (default / Standard)",
+      "conversation_url": "https://claude.ai/chat/2f23bddb-ccab-3a68-a6fe-14fa8b9c5451",
+      "round1": {"seconds": 320, "chars": 52108, "files": 18, "loc": 1406, "compile": "OK", "tests": "4/4"},
+      "round2": {"seconds": 470, "chars": 76115, "files": 23, "loc": 2013, "compile": "OK", "tests": "4/4"},
+      "round3": {"seconds": 420, "chars": 44642, "files": 11, "note": "minimal variant, not compiled"}
+    },
+    {
+      "id": "B",
+      "model": "Claude Opus 5.6",
+      "effort": "max (4x+ usage)",
+      "conversation_url": "https://claude.ai/chat/feb5c5d4-6deb-3a1c-ae35-423a6332ef5b",
+      "round1": {"seconds": 1407, "chars": 54182, "files": 18, "loc": 1418, "compile": "OK", "tests": "4/4"},
+      "round2": {"seconds": 1538, "chars": 77828, "files": 24, "loc": 1907, "compile": "OK", "tests": "4/4"},
+      "round3": {"seconds": 1500, "chars": 41262, "note": "simplified v3, not compiled; estimates only"}
+    },
+    {
+      "id": "C",
+      "model": "Claude Opus 5.5",
+      "effort": "medium (default)",
+      "conversation_url": "https://claude.ai/chat/f08072d8-1a6c-3a12-9370-d71dcd436b7d",
+      "round1": {"seconds": 560, "chars": 50872, "files": 19, "loc": 1240, "compile": "OK", "tests": "4/4"},
+      "round2": {"seconds": 830, "chars": 79406, "files": 21, "loc": 1886, "compile": "OK", "tests": "4/4"},
+      "round3": {"seconds": 510, "chars": "51,044자"}
+    }
+  ],
+  "claude_usage_percent": {
+    "before": {"all_models": 0, "fable": 0},
+    "after_trackA": {"all_models": 1, "fable": 0},
+    "after_all": "all models 2% (Fable 0%)"
+  },
+  "limitations": [
+    "Fast mode not exposed in claude.ai web UI; replaced by Opus 5.6 max effort track",
+    "Public repository contains reference-fixes/; Track B cloned the repo read-only to verify bundle parity and stated it did not open reference-fixes contents",
+    "Model solutions were executed once each; only reference fixes were repeated 3 times",
+    "Round 3 performance numbers are model self-estimates, not locally measured"
+  ]
+}

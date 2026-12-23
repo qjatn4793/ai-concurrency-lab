@@ -1,0 +1,139 @@
+package com.lab.concurrency.scenario10
+
+import org.springframework.data.jpa.repository.JpaRepository
+import org.springframework.data.jpa.repository.Modifying
+import org.springframework.data.jpa.repository.Query
+import org.springframework.data.repository.query.Param
+import org.springframework.transaction.annotation.Transactional
+
+interface SagaStockRepository : JpaRepository<SagaStock, String> {
+
+    /** Returns 0 when the SKU does not exist or has fewer than [quantity] units left. */
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query(
+        """
+        update SagaStock s
+           set s.available = s.available - :quantity
+
+         where s.sku = :sku
+           and s.available >= :quantity
+        """
+    )
+    fun decreaseIfAvailable(@Param("sku") sku: String, @Param("quantity") quantity: Int): Int
+
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("update SagaStock s set s.available = s.available + :quantity where s.sku = :sku")
+    fun increase(@Param("sku") sku: String, @Param("quantity") quantity: Int): Int
+}
+
+interface StockMovementRepository : JpaRepository<StockMovement, Long> {
+
+    fun findAllByIdempotencyKey(idempotencyKey: String): List<StockMovement>
+
+    fun existsByIdempotencyKeyAndSkuAndMovementType(
+
+        idempotencyKey: String,
+        sku: String,
+        movementType: String,
+    ): Boolean
+}
+
+interface SagaPaymentRepository : JpaRepository<SagaPayment, Long> {
+
+    fun findAllByIdempotencyKey(idempotencyKey: String): List<SagaPayment>
+
+    fun existsByIdempotencyKey(idempotencyKey: String): Boolean
+
+    /** Compare-and-set: returns 1 only for the caller that actually performs the change. */
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query(
+        """
+
+        update SagaPayment p
+           set p.status = :newStatus
+         where p.idempotencyKey = :idempotencyKey
+           and p.status = :expectedStatus
+        """
+    )
+    fun changeStatus(
+        @Param("idempotencyKey") idempotencyKey: String,
+        @Param("expectedStatus") expectedStatus: String,
+        @Param("newStatus") newStatus: String,
+    ): Int
+}
+
+interface PaymentLedgerRepository : JpaRepository<PaymentLedger, Long> {
+
+    fun findAllByIdempotencyKey(idempotencyKey: String): List<PaymentLedger>
+
+}
+
+interface PointsAccountRepository : JpaRepository<PointsAccount, Long> {
+
+    /** Atomic balance change. Returns 0 when the account does not exist. */
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("update PointsAccount a set a.balance = a.balance + :delta where a.userId = :userId")
+    fun addBalance(@Param("userId") userId: Long, @Param("delta") delta: Long): Int
+
+    /** Plain INSERT that fails on a duplicate key; save() would merge and overwrite the balance. */
+    @Modifying
+    @Query(
+        value = "insert into saga_points_accounts (user_id, balance) values (:userId, :balance)",
+        nativeQuery = true,
+    )
+    fun insertAccount(@Param("userId") userId: Long, @Param("balance") balance: Long): Int
+
+}
+
+interface PointsLedgerRepository : JpaRepository<PointsLedger, Long> {
+
+    fun findAllByIdempotencyKey(idempotencyKey: String): List<PointsLedger>
+
+    fun existsByIdempotencyKeyAndEntryType(idempotencyKey: String, entryType: String): Boolean
+}
+
+interface SagaTransactionRepository : JpaRepository<SagaTransaction, String> {
+
+    /**
+     * Claims the Idempotency-Key. The primary key lets exactly one INSERT through; every other caller
+     * gets a DataIntegrityViolationException. save() would not do: with an assigned id it merges,
+     * which can overwrite a saga that is already running or finished.
+     */
+
+    @Transactional
+    @Modifying
+    @Query(
+        value = """
+            insert into saga_transactions (idempotency_key, order_id, amount, status, updated_at)
+            values (:idempotencyKey, :orderId, :amount, 'IN_PROGRESS', :updatedAt)
+        """,
+        nativeQuery = true,
+    )
+    fun insertInProgress(
+        @Param("idempotencyKey") idempotencyKey: String,
+        @Param("orderId") orderId: String,
+        @Param("amount") amount: Long,
+        @Param("updatedAt") updatedAt: Long,
+    ): Int
+
+
+    /** Compare-and-set on the saga status. Returns 0 when the saga is not in [expectedStatus]. */
+    @Transactional
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query(
+        """
+        update SagaTransaction t
+           set t.status = :newStatus,
+               t.updatedAt = :updatedAt
+         where t.idempotencyKey = :idempotencyKey
+           and t.status = :expectedStatus
+        """
+    )
+    fun transition(
+        @Param("idempotencyKey") idempotencyKey: String,
+        @Param("expectedStatus") expectedStatus: String,
+        @Param("newStatus") newStatus: String,
+
+        @Param("updatedAt") updatedAt: Long,
+    ): Int
+}
