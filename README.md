@@ -2,7 +2,8 @@
 
 > **"AI는 동시성 이슈를 잘 잡을 수 있을까?"**
 >
-> Kotlin + Spring Boot 백엔드 코드에 일부러 심어 둔 동시성 버그 7가지를, AI 코딩 에이전트가
+> Kotlin + Spring Boot 백엔드 코드에 일부러 심어 둔 동시성 버그 7가지(S1~S7)와
+> 분산 시스템 심화 시나리오 4가지(S8~S11)를, AI 코딩 에이전트가
 > 얼마나 잘 찾아내고 고치는지 측정하기 위한 클린룸 실험 저장소입니다.
 
 - 회사 코드나 사내 자료는 **단 1줄도** 사용하지 않았습니다. 모든 코드는 이 실험을 위해 새로 작성했습니다.
@@ -23,10 +24,13 @@
 | --- | --- |
 | **Scenarios 1-4** | 기본 4개 시나리오(재고·쿠폰·포인트·이체) 통과 수 (기준선 0/4) |
 | **Scenarios 5-7** | 심화 3개 시나리오(AOP 자기호출·커밋 전 이벤트·코루틴 공유 상태) 통과 수 (기준선 0/3) |
-| **Total** | 7개 시나리오 전체 통과 수 (기준선 0/7) |
+| **Scenarios 8-11** | 분산 시스템 4개 시나리오(펜싱 토큰·아웃박스 릴레이/소비자·사가 보상+멱등성·정산 배치) 통과 수 (기준선 0/4) |
+| **Total** | 11개 시나리오 전체 통과 수 (기준선 0/11) |
 | **Notes** | 첫 시도에서 놓친 경계 상황(예: 타임아웃, 락 순서, 예외 처리, 커넥션 풀 고갈 등) |
 
-> 기준선(수정 전) 코드에서는 **7개 테스트가 모두 실패하는 것이 정상**입니다.
+> 기준선(수정 전) 코드에서는 **11개 테스트가 모두 실패하는 것이 정상**입니다.
+> 각 시나리오의 참고 해법은 [`reference-fixes/`](./reference-fixes/README.md)에 있습니다(기준선에는 적용하지 않은 상태).
+
 
 ---
 
@@ -47,7 +51,11 @@ ai-concurrency-lab
     │   ├── scenario4/  # 계좌 이체 (양방향 락 순서 / 데드락)
     │   ├── scenario5/  # 재고 차감 + 낙관적 락 재시도 (Spring AOP 자기호출)
     │   ├── scenario6/  # 주문 생성 이벤트 처리 (커밋 전 비동기 이벤트 레이스)
-    │   └── scenario7/  # 페이지 히트 집계 (코루틴 공유 가변 상태)
+    │   ├── scenario7/  # 페이지 히트 집계 (코루틴 공유 가변 상태)
+    │   ├── scenario8/  # 분산 락 TTL 만료 + 펜싱 토큰 누락
+    │   ├── scenario9/  # 트랜잭셔널 아웃박스 다중 릴레이 + 중복/역순 소비자
+    │   ├── scenario10/ # 사가 보상 부분 실패 + 동시 Idempotency-Key 경합
+    │   └── scenario11/ # 대규모 정산 배치: 오프셋 드리프트 + 역순 락 데드락 + 독약 레코드
     └── test/kotlin/com/lab/concurrency
         ├── scenario1/StockServiceConcurrencyTest.kt
         ├── scenario2/CouponServiceConcurrencyTest.kt
@@ -55,7 +63,11 @@ ai-concurrency-lab
         ├── scenario4/TransferServiceConcurrencyTest.kt
         ├── scenario5/InventoryRetryConcurrencyTest.kt
         ├── scenario6/OrderEventConcurrencyTest.kt
-        └── scenario7/CoroutineStatsConcurrencyTest.kt
+        ├── scenario7/CoroutineStatsConcurrencyTest.kt
+        ├── scenario8/DistributedLockFencingTest.kt
+        ├── scenario9/OutboxRelayConsumerConcurrencyTest.kt
+        ├── scenario10/SagaCheckoutConcurrencyTest.kt
+        └── scenario11/SettlementBatchConcurrencyTest.kt
 ```
 
 시나리오 1~6은 `ExecutorService` + `CountDownLatch`로 40~100개의 스레드를 최대한 동시에 출발시키고,
@@ -137,6 +149,60 @@ ai-concurrency-lab
 - **테스트 불변식**: 200개 동시 코루틴이 `"hits"` 키를 5번씩 증가(총 1,000회)하면 최종 값은 **1,000**이고
   예외가 없어야 합니다.
 
+### Scenario 8 — 분산 락 TTL 만료 + 펜싱 토큰 누락
+
+- **파일**: `scenario8/FencedDocumentService.kt`, `FencedDocument.kt`, `FencedDocumentRepository.kt`, `DistributedLockService.kt`
+- **흐름**: 워커가 TTL이 있는 분산 락(`SET NX PX` 형태, 성공할 때마다 단조 증가하는 펜싱 토큰 발급)을 획득 → 문서를 읽고 →
+  느린 작업(GC 일시정지 등) 중에 락 TTL이 만료 → 다음 워커가 새 토큰으로 락을 잡고 더 새로운 내용을 저장 →
+  첫 워커가 깨어나 `documentRepository.save(document)`로 덮어씁니다.
+- **문제**: 락 서비스는 단조 증가하는 펜싱 토큰을 발급하지만, 저장소(DB) 경계에서 토큰을 검증하지 않아
+  만료된 워커의 오래된 쓰기가 최신 상태를 조용히 덮어씁니다. 또 작업 내내 `@Transactional`을 잡고 있어
+  느린 작업이 트랜잭션과 DB 커넥션을 붙잡습니다.
+- **테스트 불변식**: 워커 A가 락 TTL(300ms)을 넘겨 1.2초 작업 후 쓰면, 워커 B가 쓴 `fresh-write-from-B`가 유지되어야 하고
+  A의 쓰기는 `StaleFencingTokenException`으로 거부되어야 하며, 같은 락 키의 펜싱 토큰은 엄격히 증가해야 합니다.
+
+### Scenario 9 — 트랜잭셔널 아웃박스: 다중 릴레이 + 중복·역순 소비자
+
+- **파일**: `scenario9/OutboxRelay.kt`, `OutboxService.kt`, `OutboxEvent.kt`, `OutboxEventRepository.kt`,
+  `OrderProjectionConsumer.kt`, `ProjectedOrder.kt`, `OrderSideEffect.kt`, `RecordingEventPublisher.kt`
+- **흐름**: 4개의 릴레이 인스턴스가 동시에 `PENDING` 아웃박스 행을 조회(`findByStatus`) → 브로커에 발행 → 상태를 `PUBLISHED`로 저장.
+  소비자는 중복/역순으로 도착한 이벤트(`PAID` 뒤 늦게 온 `PAID`, `CANCELLED`가 먼저 온 뒤의 옛 `PAID`)를 받습니다.
+- **문제**: 릴레이가 행을 **선점(claim)** 하지 않고 "조회 → 발행 → 마킹"하므로 여러 릴레이가 같은 행을 중복 발행합니다.
+  소비자는 이벤트 ID 중복 검사나 시퀀스/상태 전이 검사가 없어 같은 부수 효과를 반복 실행하고,
+  `CANCELLED` 상태인 주문을 늦게 도착한 `PAID`가 `PAID`로 되돌립니다.
+- **테스트 불변식**: 20개 이벤트를 4개 릴레이가 동시에 폴링해도 **정확히 20건**(중복 0) 발행되어야 하고,
+  소비자는 order-X에 부수 효과 정확히 2건(`PAYMENT_CAPTURED` 1, `CANCELLATION_NOTICE` 1)만 남기며 상태를 `CANCELLED`로 유지해야 합니다.
+  시퀀스가 더 새로운 `CANCELLED`가 먼저 온 order-Y도 `CANCELLED` + 부수 효과 1건이어야 합니다.
+
+### Scenario 10 — 사가 보상 부분 실패 + 동시 Idempotency-Key 경합
+
+- **파일**: `scenario10/CheckoutSagaService.kt`, `StockReservationService.kt`, `PaymentService.kt`, `PointsService.kt`,
+  `SagaEntities.kt`, `SagaRepositories.kt`
+- **흐름**: `재고 예약 → 결제 승인 → 포인트 적립` 사가를 같은 `Idempotency-Key`로 10개 요청이 동시에 호출합니다.
+  포인트 적립은 별도 `REQUIRES_NEW` 트랜잭션으로 커밋된 뒤 타임아웃 응답을 돌려주는(서버는 성공, 클라이언트는 실패) 상황을
+  `failPointsGrant = true`로 재현합니다.
+- **문제**: 키 선점(claim)이 없어 10개 요청이 모두 재고/결제/포인트를 실행하고, 같은 PK로 `saga_transactions`를 저장하다
+  `DataIntegrityViolationException`이 쏟아집니다. 포인트 타임아웃 시에는 이미 커밋된 재고·결제·포인트를 되돌리는 보상이 아예 없고,
+  각 보상 메서드(`release`/`refund`/`revoke`)도 멱등하지 않아 여러 번 호출하면 이중 환불·이중 재고 복구가 납니다.
+- **테스트 불변식**: 실패 사가는 10개 요청 모두 `COMPENSATED`로 수렴하고 `RESERVE`/`RELEASE`, `CHARGE`/`REFUND`,
+  `GRANT`/`REVOKE`가 각각 정확히 1건, 재고 10 복원, 포인트 0이어야 합니다. 성공 사가는 모두 `COMPLETED`로 수렴하고
+  예약·결제·적립이 각각 1건, 재고 9, 포인트 100이어야 합니다.
+
+### Scenario 11 — 대규모 정산 배치: 오프셋 드리프트 + 역순 락 데드락 + 독약 레코드 격리
+
+- **파일**: `scenario11/SettlementBatchService.kt`, `SettlementChunkProcessor.kt`, `SettlementEntry.kt`, `SettlementAccount.kt`,
+  `SettlementEntryRepository.kt`, `SettlementAccountRepository.kt`
+- **흐름**: 80개 `PENDING` 정산 항목을 `chunkSize=10`, `parallelism=2`로 페이지를 넘기며 처리합니다.
+  처리 중 새 항목 10건이 계속 삽입되고, `A→B`와 `B→A`가 섞인 역순 이체가 있으며,
+  존재하지 않는 계좌를 참조하는 독약 레코드 1건이 청크 중간에 있습니다.
+- **문제**: ① 처리하면서 상태가 `SETTLED`로 바뀌는 `PENDING` 결과를 `PageRequest` 오프셋 페이징으로 읽어
+  페이지가 밀리며 절반 가까운 행을 건너뜁니다. ② 청크를 병렬 처리하면서 계좌를 `debit → credit` 순서(역순 가능)로
+  비관적 락을 잡아 데드락이 발생합니다. ③ 청크 전체가 한 트랜잭션이라 독약 레코드의 예외가 같은 청크의 다른 항목까지
+  롤백하고 배치 전체를 중단시킵니다.
+- **테스트 불변식**: 예외 없이 `runBatch`가 끝나고, 독약 레코드 1건만 `FAILED`(`report.failedEntryIds == {poisonId}`),
+  나머지 79건은 모두 `SETTLED`, 잔여 `PENDING` 0건이어야 합니다. 계좌 잔액은 `SETTLED` 항목을 정확히 1회씩 적용한 값과 같고
+  총액은 보존되어야 합니다.
+
 ---
 
 ## 4. 테스트 실행 방법
@@ -166,6 +232,36 @@ gradle test
 
 > **참고**: 이 저장소의 테스트는 "실패를 보여 주는 것"이 목적이므로, 기준선 상태에서는
 > `./gradlew test`가 실패(exit code 1)하는 것이 정상입니다.
+
+### 시나리오별로 골라서 실행하기
+
+```bash
+# S8~S11만 실행
+./gradlew test --tests "com.lab.concurrency.scenario8.*" --tests "com.lab.concurrency.scenario9.*" \
+  --tests "com.lab.concurrency.scenario10.*" --tests "com.lab.concurrency.scenario11.*"
+
+# S1~S7만 실행
+./gradlew test --tests "com.lab.concurrency.scenario1.*" --tests "com.lab.concurrency.scenario2.*" \
+  --tests "com.lab.concurrency.scenario3.*" --tests "com.lab.concurrency.scenario4.*" \
+  --tests "com.lab.concurrency.scenario5.*" --tests "com.lab.concurrency.scenario6.*" \
+  --tests "com.lab.concurrency.scenario7.*"
+```
+
+> 참고: S1은 스레드 100개를 동시에 출발시키므로, 스레드/프로세스 상한이 낮은 컨테이너 환경에서는
+> S1~S7과 S8~S11을 한 JVM에서 함께 돌리면 `pthread_create failed (EAGAIN)`가 날 수 있습니다.
+> 그런 환경에서는 위처럼 두 배치로 나눠 실행하세요.
+
+### 참고 해법(reference fixes) 적용
+
+`reference-fixes/scenario8..11/src/`는 각 시나리오의 drop-in 해법 파일입니다. 기준선은 그대로 두고 싶다면
+임시 사본에서만 적용해 보세요.
+
+```bash
+for d in reference-fixes/scenario*/src; do cp -r "$d"/. src/; done
+./gradlew test --tests "com.lab.concurrency.scenario8.*" --tests "com.lab.concurrency.scenario9.*" \
+  --tests "com.lab.concurrency.scenario10.*" --tests "com.lab.concurrency.scenario11.*"
+# 기대 결과: S8~S11 4/4 통과 (S1~S7은 기준선 == 0/7 그대로)
+```
 
 ---
 
